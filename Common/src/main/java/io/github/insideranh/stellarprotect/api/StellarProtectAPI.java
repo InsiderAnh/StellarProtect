@@ -60,16 +60,23 @@ public class StellarProtectAPI {
 
     public static void inspect(Player player, PlayerInteractEvent event, Block block) {
         PlayerProtect playerProtect = PlayerProtect.getPlayer(player);
+        if (playerProtect == null) return;
         Action action = event.getAction();
 
-        Location blockLocation = block.getLocation();
-        playerProtect.setInspectSession(new InspectSession(blockLocation, 0, 10, WorldUtils.isValidChestBlock(block.getType())));
+        boolean isChest = WorldUtils.isValidChestBlock(block.getType());
+        boolean isRightClick = action.equals(Action.RIGHT_CLICK_BLOCK);
+        boolean isChestInspection = isChest && isRightClick;
 
-        if (WorldUtils.isValidChestBlock(block.getType()) && action.equals(Action.RIGHT_CLICK_BLOCK)) {
+        Location blockLocation = block.getLocation();
+        playerProtect.setLookupSession(null);
+        playerProtect.setInspectSession(new InspectSession(blockLocation, 0, 10, isChestInspection));
+
+        if (isChestInspection) {
             plugin.getInspectHandler().handleChestInspection(player, blockLocation, 1, 0, 10);
         } else {
-            if (event.hasItem() && event.getItem().getType().isBlock()) {
+            if (isRightClick && event.hasItem() && event.getItem().getType().isBlock()) {
                 Block blockFace = block.getRelative(event.getBlockFace());
+                playerProtect.setInspectSession(new InspectSession(blockFace.getLocation(), 0, 10, false));
                 plugin.getInspectHandler().handleBlockInspection(player, blockFace.getLocation(), 1, 0, 10);
             } else {
                 plugin.getInspectHandler().handleBlockInspection(player, blockLocation, 1, 0, 10);
@@ -81,6 +88,7 @@ public class StellarProtectAPI {
         PlayerProtect playerProtect = PlayerProtect.getPlayer(player);
         if (playerProtect == null) return;
 
+        playerProtect.setLookupSession(null);
         playerProtect.setInspectSession(new InspectSession(location, 0, 10, false));
         plugin.getInspectHandler().handleBlockInspection(player, location, 1, 0, 10);
     }
@@ -89,6 +97,7 @@ public class StellarProtectAPI {
         PlayerProtect playerProtect = PlayerProtect.getPlayer(player);
         if (playerProtect == null) return;
 
+        playerProtect.setLookupSession(null);
         playerProtect.setInspectSession(new InspectSession(location, 0, 10, true));
         plugin.getInspectHandler().handleChestInspection(player, location, 1, 0, 10);
     }

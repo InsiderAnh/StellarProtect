@@ -34,37 +34,54 @@ public class ItemsRepositoryMySQL implements ItemsRepository {
             String sql = "INSERT INTO " + stellarProtect.getConfigManager().getTablesItemTemplates() + " (id, base64, s) VALUES (?, ?, ?) " +
                     "ON DUPLICATE KEY UPDATE base64 = VALUES(base64)";
 
-            try (Connection connection = dataSource.getConnection();
-                 PreparedStatement statement = connection.prepareStatement(sql)) {
-
+            try (Connection connection = dataSource.getConnection()) {
                 connection.setAutoCommit(false);
+                try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                    int batchSize = 0;
+                    int maxBatchSize = 1000;
 
-                int batchSize = 0;
-                int maxBatchSize = 1000;
+                    for (ItemTemplate template : itemTemplates) {
+                        if (template == null || template.getBase64() == null) continue;
+                        statement.setLong(1, template.getId());
+                        statement.setString(2, template.getBase64());
+                        statement.setByte(3, (byte) 0);
+                        statement.addBatch();
 
-                for (ItemTemplate template : itemTemplates) {
-                    if (template == null || template.getBase64() == null) continue;
-                    statement.setLong(1, template.getId());
-                    statement.setString(2, template.getBase64());
-                    statement.setByte(3, (byte) 0);
-                    statement.addBatch();
+                        batchSize++;
 
-                    batchSize++;
+                        if (batchSize >= maxBatchSize) {
+                            statement.executeBatch();
+                            connection.commit();
+                            statement.clearBatch();
+                            batchSize = 0;
+                        }
+                    }
 
-                    if (batchSize >= maxBatchSize) {
+                    if (batchSize > 0) {
                         statement.executeBatch();
-                        connection.commit();
-                        statement.clearBatch();
-                        batchSize = 0;
+                    }
+
+                    connection.commit();
+                    Debugger.debugSave("Saved " + itemTemplates.size() + " item templates in MySQL");
+                } catch (SQLException e) {
+                    if (!connection.getAutoCommit()) {
+                        try {
+                            connection.rollback();
+                        } catch (SQLException rollbackEx) {
+                            Debugger.debugSave("Error rolling back items in MySQL: " + rollbackEx.getMessage());
+                        }
+                    }
+                    Debugger.debugSave("Error on save items in MySQL: " + e.getMessage());
+                    e.printStackTrace();
+                } finally {
+                    try {
+                        if (!connection.getAutoCommit()) {
+                            connection.setAutoCommit(true);
+                        }
+                    } catch (SQLException autoCommitEx) {
+                        Debugger.debugSave("Error restoring autoCommit in ItemsRepositoryMySQL: " + autoCommitEx.getMessage());
                     }
                 }
-
-                if (batchSize > 0) {
-                    statement.executeBatch();
-                }
-
-                connection.commit();
-                Debugger.debugSave("Saved " + itemTemplates.size() + " item templates in MySQL");
             } catch (SQLException e) {
                 Debugger.debugSave("Error on save items in MySQL: " + e.getMessage());
                 e.printStackTrace();

@@ -94,34 +94,39 @@ public class SQLQueueConnection {
         }
 
         singleThreadExecutor.execute(() -> {
+            if (connection == null) return;
             long startTime = System.currentTimeMillis();
-            try {
-                for (LogEntry logEntry : logEntries) {
-                    String extraJson = logEntry.toSaveJson();
-
-                    insertStatement.setLong(1, logEntry.getPlayerId());
-                    insertStatement.setInt(2, logEntry.getWorldId());
-                    insertStatement.setDouble(3, logEntry.getX());
-                    insertStatement.setDouble(4, logEntry.getY());
-                    insertStatement.setDouble(5, logEntry.getZ());
-                    insertStatement.setInt(6, logEntry.getActionType());
-                    insertStatement.setInt(7, 0);
-                    insertStatement.setString(8, extraJson);
-                    insertStatement.setLong(9, logEntry.getCreatedAt());
-                    insertStatement.addBatch();
-                }
-
-                insertStatement.executeBatch();
-                connection.commit();
-
-                Debugger.debugSave("Flushed " + logEntries.size() + " logs to queue in " + (System.currentTimeMillis() - startTime) + " ms");
-            } catch (SQLException e) {
-                stellarProtect.getLogger().warning("Error flushing queue: " + e.getMessage());
-                e.printStackTrace();
+            synchronized (connection) {
                 try {
-                    connection.rollback();
-                } catch (SQLException ex) {
-                    stellarProtect.getLogger().warning("Error rolling back: " + ex.getMessage());
+                    for (LogEntry logEntry : logEntries) {
+                        String extraJson = logEntry.toSaveJson();
+
+                        insertStatement.setLong(1, logEntry.getPlayerId());
+                        insertStatement.setInt(2, logEntry.getWorldId());
+                        insertStatement.setDouble(3, logEntry.getX());
+                        insertStatement.setDouble(4, logEntry.getY());
+                        insertStatement.setDouble(5, logEntry.getZ());
+                        insertStatement.setInt(6, logEntry.getActionType());
+                        insertStatement.setInt(7, 0);
+                        insertStatement.setString(8, extraJson);
+                        insertStatement.setLong(9, logEntry.getCreatedAt());
+                        insertStatement.addBatch();
+                    }
+
+                    insertStatement.executeBatch();
+                    connection.commit();
+
+                    Debugger.debugSave("Flushed " + logEntries.size() + " logs to queue in " + (System.currentTimeMillis() - startTime) + " ms");
+                } catch (SQLException e) {
+                    stellarProtect.getLogger().warning("Error flushing queue: " + e.getMessage());
+                    e.printStackTrace();
+                    try {
+                        if (!connection.getAutoCommit()) {
+                            connection.rollback();
+                        }
+                    } catch (SQLException ex) {
+                        stellarProtect.getLogger().warning("Error rolling back: " + ex.getMessage());
+                    }
                 }
             }
         });
@@ -129,57 +134,60 @@ public class SQLQueueConnection {
 
     public List<QueuedLog> getLogs(int maxLogs) {
         List<QueuedLog> logs = new ArrayList<>();
+        if (connection == null) return logs;
         PreparedStatement stmt = null;
         ResultSet rs = null;
 
-        try {
-            String logEntriesTable = stellarProtect.getConfigManager().getTablesLogEntries();
-
-            long currentLastId = lastProcessedId.get();
-
-            stmt = connection.prepareStatement(
-                    "SELECT * FROM " + logEntriesTable +
-                            " WHERE id > ? ORDER BY id LIMIT ?"
-            );
-            stmt.setLong(1, currentLastId);
-            stmt.setInt(2, maxLogs);
-
-            rs = stmt.executeQuery();
-
-            long maxId = currentLastId;
-            while (rs.next()) {
-                long id = rs.getLong("id");
-                maxId = Math.max(maxId, id);
-
-                QueuedLog log = QueuedLog.builder()
-                        .id(id)
-                        .playerId(rs.getLong("player_id"))
-                        .worldId(rs.getInt("world_id"))
-                        .x(rs.getDouble("x"))
-                        .y(rs.getDouble("y"))
-                        .z(rs.getDouble("z"))
-                        .actionType(rs.getInt("action_type"))
-                        .restored(rs.getInt("restored") == 1)
-                        .extraJson(rs.getString("extra_json"))
-                        .createdAt(rs.getLong("created_at"))
-                        .build();
-
-                logs.add(log);
-            }
-
-            if (!logs.isEmpty()) {
-                lastProcessedId.set(maxId);
-                Debugger.debugSave("Fetched " + logs.size() + " logs from queue (IDs " + logs.get(0).getId() + " to " + maxId + ")");
-            }
-        } catch (SQLException e) {
-            stellarProtect.getLogger().warning("Error getting logs from queue: " + e.getMessage());
-            e.printStackTrace();
-        } finally {
+        synchronized (connection) {
             try {
-                if (rs != null) rs.close();
-                if (stmt != null) stmt.close();
+                String logEntriesTable = stellarProtect.getConfigManager().getTablesLogEntries();
+
+                long currentLastId = lastProcessedId.get();
+
+                stmt = connection.prepareStatement(
+                        "SELECT * FROM " + logEntriesTable +
+                                " WHERE id > ? ORDER BY id LIMIT ?"
+                );
+                stmt.setLong(1, currentLastId);
+                stmt.setInt(2, maxLogs);
+
+                rs = stmt.executeQuery();
+
+                long maxId = currentLastId;
+                while (rs.next()) {
+                    long id = rs.getLong("id");
+                    maxId = Math.max(maxId, id);
+
+                    QueuedLog log = QueuedLog.builder()
+                            .id(id)
+                            .playerId(rs.getLong("player_id"))
+                            .worldId(rs.getInt("world_id"))
+                            .x(rs.getDouble("x"))
+                            .y(rs.getDouble("y"))
+                            .z(rs.getDouble("z"))
+                            .actionType(rs.getInt("action_type"))
+                            .restored(rs.getInt("restored") == 1)
+                            .extraJson(rs.getString("extra_json"))
+                            .createdAt(rs.getLong("created_at"))
+                            .build();
+
+                    logs.add(log);
+                }
+
+                if (!logs.isEmpty()) {
+                    lastProcessedId.set(maxId);
+                    Debugger.debugSave("Fetched " + logs.size() + " logs from queue (IDs " + logs.get(0).getId() + " to " + maxId + ")");
+                }
             } catch (SQLException e) {
-                stellarProtect.getLogger().warning("Error closing resources: " + e.getMessage());
+                stellarProtect.getLogger().warning("Error getting logs from queue: " + e.getMessage());
+                e.printStackTrace();
+            } finally {
+                try {
+                    if (rs != null) rs.close();
+                    if (stmt != null) stmt.close();
+                } catch (SQLException e) {
+                    stellarProtect.getLogger().warning("Error closing resources: " + e.getMessage());
+                }
             }
         }
 
@@ -188,52 +196,55 @@ public class SQLQueueConnection {
 
     public void deleteProcessedLogs(long maxId) {
         singleThreadExecutor.execute(() -> {
+            if (connection == null) return;
             PreparedStatement stmt = null;
             PreparedStatement countStmt = null;
             ResultSet countRs = null;
 
-            try {
-                String logEntriesTable = stellarProtect.getConfigManager().getTablesLogEntries();
-
-                stmt = connection.prepareStatement(
-                        "DELETE FROM " + logEntriesTable + " WHERE id <= ?"
-                );
-                stmt.setLong(1, maxId);
-
-                int deleted = stmt.executeUpdate();
-                connection.commit();
-
-                if (deleted > 0) {
-                    Debugger.debugSave("Deleted " + deleted + " processed logs from queue (up to ID " + maxId + ")");
-                }
-
-                countStmt = connection.prepareStatement(
-                        "SELECT COUNT(*) as remaining FROM " + logEntriesTable
-                );
-                countRs = countStmt.executeQuery();
-                int remaining = 0;
-                if (countRs.next()) {
-                    remaining = countRs.getInt("remaining");
-                }
-
-                Debugger.debugSave(remaining + " logs remaining in queue");
-            } catch (SQLException e) {
-                stellarProtect.getLogger().warning("Error deleting processed logs: " + e.getMessage());
-                e.printStackTrace();
+            synchronized (connection) {
                 try {
-                    if (connection != null) {
-                        connection.rollback();
+                    String logEntriesTable = stellarProtect.getConfigManager().getTablesLogEntries();
+
+                    stmt = connection.prepareStatement(
+                            "DELETE FROM " + logEntriesTable + " WHERE id <= ?"
+                    );
+                    stmt.setLong(1, maxId);
+
+                    int deleted = stmt.executeUpdate();
+                    connection.commit();
+
+                    if (deleted > 0) {
+                        Debugger.debugSave("Deleted " + deleted + " processed logs from queue (up to ID " + maxId + ")");
                     }
-                } catch (SQLException ex) {
-                    stellarProtect.getLogger().warning("Error rolling back delete: " + ex.getMessage());
-                }
-            } finally {
-                try {
-                    if (countRs != null) countRs.close();
-                    if (countStmt != null) countStmt.close();
-                    if (stmt != null) stmt.close();
+
+                    countStmt = connection.prepareStatement(
+                            "SELECT COUNT(*) as remaining FROM " + logEntriesTable
+                    );
+                    countRs = countStmt.executeQuery();
+                    int remaining = 0;
+                    if (countRs.next()) {
+                        remaining = countRs.getInt("remaining");
+                    }
+
+                    Debugger.debugSave(remaining + " logs remaining in queue");
                 } catch (SQLException e) {
-                    stellarProtect.getLogger().warning("Error closing resources: " + e.getMessage());
+                    stellarProtect.getLogger().warning("Error deleting processed logs: " + e.getMessage());
+                    e.printStackTrace();
+                    try {
+                        if (connection != null && !connection.getAutoCommit()) {
+                            connection.rollback();
+                        }
+                    } catch (SQLException ex) {
+                        stellarProtect.getLogger().warning("Error rolling back delete: " + ex.getMessage());
+                    }
+                } finally {
+                    try {
+                        if (countRs != null) countRs.close();
+                        if (countStmt != null) countStmt.close();
+                        if (stmt != null) stmt.close();
+                    } catch (SQLException e) {
+                        stellarProtect.getLogger().warning("Error closing resources: " + e.getMessage());
+                    }
                 }
             }
         });

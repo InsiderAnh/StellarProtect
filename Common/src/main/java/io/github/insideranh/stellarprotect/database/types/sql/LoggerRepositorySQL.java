@@ -19,6 +19,7 @@ import io.github.insideranh.stellarprotect.database.types.factory.LogEntryFactor
 import io.github.insideranh.stellarprotect.enums.ActionType;
 import io.github.insideranh.stellarprotect.items.ItemTemplate;
 import io.github.insideranh.stellarprotect.utils.Debugger;
+import io.github.insideranh.stellarprotect.utils.WorldUtils;
 import lombok.NonNull;
 import org.bukkit.Location;
 import org.bukkit.inventory.ItemStack;
@@ -50,20 +51,22 @@ public class LoggerRepositorySQL implements LoggerRepository {
             int daysToKeep = stellarProtect.getConfigManager().getDaysToKeepLogs();
             long expirationTime = System.currentTimeMillis() - (daysToKeep * 24L * 60L * 60L * 1000L);
 
-            try (PreparedStatement stmt = connection.prepareStatement(
-                    "DELETE FROM " + stellarProtect.getConfigManager().getTablesLogEntries() + " WHERE created_at <= ?"
-            )) {
+            synchronized (connection) {
+                try (PreparedStatement stmt = connection.prepareStatement(
+                        "DELETE FROM " + stellarProtect.getConfigManager().getTablesLogEntries() + " WHERE created_at <= ?"
+                )) {
 
-                stmt.setLong(1, expirationTime);
-                int deleted = stmt.executeUpdate();
+                    stmt.setLong(1, expirationTime);
+                    int deleted = stmt.executeUpdate();
 
-                if (deleted > 0) {
-                    Debugger.debugLog("Cleared " + deleted + " old logs from the database.");
-                } else {
-                    Debugger.debugLog("No old logs found to delete.");
+                    if (deleted > 0) {
+                        Debugger.debugLog("Cleared " + deleted + " old logs from the database.");
+                    } else {
+                        Debugger.debugLog("No old logs found to delete.");
+                    }
+                } catch (SQLException e) {
+                    stellarProtect.getLogger().log(Level.SEVERE, "Failed to clear old logs.", e);
                 }
-            } catch (SQLException e) {
-                stellarProtect.getLogger().log(Level.SEVERE, "Failed to clear old logs.", e);
             }
         });
     }
@@ -125,30 +128,32 @@ public class LoggerRepositorySQL implements LoggerRepository {
 
                 String sql = "DELETE FROM " + stellarProtect.getConfigManager().getTablesLogEntries() + " " + whereClause;
 
-                try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-                    for (int i = 0; i < parameters.size(); i++) {
-                        Object param = parameters.get(i);
-                        if (param instanceof Long) {
-                            stmt.setLong(i + 1, (Long) param);
-                        } else if (param instanceof Double) {
-                            stmt.setDouble(i + 1, (Double) param);
-                        } else if (param instanceof Integer) {
-                            stmt.setInt(i + 1, (Integer) param);
-                        } else {
-                            stmt.setObject(i + 1, param);
+                synchronized (connection) {
+                    try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                        for (int i = 0; i < parameters.size(); i++) {
+                            Object param = parameters.get(i);
+                            if (param instanceof Long) {
+                                stmt.setLong(i + 1, (Long) param);
+                            } else if (param instanceof Double) {
+                                stmt.setDouble(i + 1, (Double) param);
+                            } else if (param instanceof Integer) {
+                                stmt.setInt(i + 1, (Integer) param);
+                            } else {
+                                stmt.setObject(i + 1, param);
+                            }
                         }
+
+                        int deleted = stmt.executeUpdate();
+                        long ms = System.currentTimeMillis() - start;
+
+                        if (deleted > 0) {
+                            Debugger.debugSave("Purged " + deleted + " logs in " + ms + "ms");
+                        } else {
+                            Debugger.debugSave("No logs found to delete.");
+                        }
+
+                        onFinished.accept(ms);
                     }
-
-                    int deleted = stmt.executeUpdate();
-                    long ms = System.currentTimeMillis() - start;
-
-                    if (deleted > 0) {
-                        Debugger.debugSave("Purged " + deleted + " logs in " + ms + "ms");
-                    } else {
-                        Debugger.debugSave("No logs found to delete.");
-                    }
-
-                    onFinished.accept(ms);
                 }
             } catch (SQLException e) {
                 stellarProtect.getLogger().log(Level.SEVERE, "Failed to purge logs.", e);
@@ -163,76 +168,88 @@ public class LoggerRepositorySQL implements LoggerRepository {
         Debugger.debugSave("Saving log entries...");
 
         stellarProtect.getExecutor().execute(() -> {
-            try {
-                connection.setAutoCommit(false);
+            synchronized (connection) {
+                try {
+                    connection.setAutoCommit(false);
 
-                try (PreparedStatement playerStmt = connection.prepareStatement(
-                        "INSERT INTO " + stellarProtect.getConfigManager().getTablesLogEntries() + " (player_id, world_id, x, y, z, action_type, restored, extra_json, created_at, block_id, old_block_id, item_id, amount, entity_type, chunk_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                        , Statement.RETURN_GENERATED_KEYS)) {
-                    for (LogEntry playerLog : logEntries) {
-                        String extraJson = playerLog.toSaveJson();
+                    try (PreparedStatement playerStmt = connection.prepareStatement(
+                            "INSERT INTO " + stellarProtect.getConfigManager().getTablesLogEntries() + " (player_id, world_id, x, y, z, action_type, restored, extra_json, created_at, block_id, old_block_id, item_id, amount, entity_type, chunk_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                            , Statement.RETURN_GENERATED_KEYS)) {
+                        for (LogEntry playerLog : logEntries) {
+                            String extraJson = playerLog.toSaveJson();
 
-                        playerStmt.setLong(1, playerLog.getPlayerId());
-                        playerStmt.setInt(2, playerLog.getWorldId());
-                        playerStmt.setDouble(3, playerLog.getX());
-                        playerStmt.setDouble(4, playerLog.getY());
-                        playerStmt.setDouble(5, playerLog.getZ());
-                        playerStmt.setInt(6, playerLog.getActionType());
-                        playerStmt.setByte(7, playerLog.getRestored());
-                        playerStmt.setString(8, extraJson);
-                        playerStmt.setLong(9, playerLog.getCreatedAt());
-                        if (playerLog.getBlockId() != null) playerStmt.setInt(10, playerLog.getBlockId());
-                        else playerStmt.setNull(10, java.sql.Types.INTEGER);
-                        if (playerLog.getOldBlockId() != null) playerStmt.setInt(11, playerLog.getOldBlockId());
-                        else playerStmt.setNull(11, java.sql.Types.INTEGER);
-                        if (playerLog.getItemId() != null) playerStmt.setLong(12, playerLog.getItemId());
-                        else playerStmt.setNull(12, java.sql.Types.BIGINT);
-                        playerStmt.setInt(13, playerLog.getAmount() != null ? playerLog.getAmount() : 0);
-                        String et = playerLog.getEntityType();
-                        if (et != null && et.length() > 48) et = et.substring(0, 48);
-                        playerStmt.setString(14, et);
-                        if (playerLog.getChunkKey() != null) playerStmt.setLong(15, playerLog.getChunkKey());
-                        else playerStmt.setNull(15, java.sql.Types.BIGINT);
-                        playerStmt.addBatch();
-                    }
+                            playerStmt.setLong(1, playerLog.getPlayerId());
+                            playerStmt.setInt(2, playerLog.getWorldId());
+                            playerStmt.setDouble(3, playerLog.getX());
+                            playerStmt.setDouble(4, playerLog.getY());
+                            playerStmt.setDouble(5, playerLog.getZ());
+                            playerStmt.setInt(6, playerLog.getActionType());
+                            playerStmt.setByte(7, playerLog.getRestored());
+                            playerStmt.setString(8, extraJson);
+                            playerStmt.setLong(9, playerLog.getCreatedAt());
+                            if (playerLog.getBlockId() != null) playerStmt.setInt(10, playerLog.getBlockId());
+                            else playerStmt.setNull(10, java.sql.Types.INTEGER);
+                            if (playerLog.getOldBlockId() != null) playerStmt.setInt(11, playerLog.getOldBlockId());
+                            else playerStmt.setNull(11, java.sql.Types.INTEGER);
+                            if (playerLog.getItemId() != null) playerStmt.setLong(12, playerLog.getItemId());
+                            else playerStmt.setNull(12, java.sql.Types.BIGINT);
+                            playerStmt.setInt(13, playerLog.getAmount() != null ? playerLog.getAmount() : 0);
+                            String et = playerLog.getEntityType();
+                            if (et != null && et.length() > 48) et = et.substring(0, 48);
+                            playerStmt.setString(14, et);
+                            if (playerLog.getChunkKey() != null) playerStmt.setLong(15, playerLog.getChunkKey());
+                            else playerStmt.setNull(15, java.sql.Types.BIGINT);
+                            playerStmt.addBatch();
+                        }
 
-                    playerStmt.executeBatch();
-                    connection.commit();
+                        playerStmt.executeBatch();
+                        connection.commit();
 
-                    try {
-                        ResultSet generatedKeys = playerStmt.getGeneratedKeys();
-                        Map<PlayerTransactionEntry, Long> txnEntries = new HashMap<>();
-                        int idx = 0;
-                        while (generatedKeys != null && generatedKeys.next()) {
-                            long logId = generatedKeys.getLong(1);
-                            if (idx < logEntries.size()) {
-                                LogEntry le = logEntries.get(idx);
-                                if (le instanceof PlayerTransactionEntry) {
-                                    txnEntries.put((PlayerTransactionEntry) le, logId);
+                        try {
+                            ResultSet generatedKeys = playerStmt.getGeneratedKeys();
+                            Map<PlayerTransactionEntry, Long> txnEntries = new HashMap<>();
+                            int idx = 0;
+                            while (generatedKeys != null && generatedKeys.next()) {
+                                long logId = generatedKeys.getLong(1);
+                                if (idx < logEntries.size()) {
+                                    LogEntry le = logEntries.get(idx);
+                                    if (le instanceof PlayerTransactionEntry) {
+                                        txnEntries.put((PlayerTransactionEntry) le, logId);
+                                    }
                                 }
+                                idx++;
                             }
-                            idx++;
+                            if (!txnEntries.isEmpty()) {
+                                saveInventoryTxns(txnEntries);
+                                connection.commit();
+                            }
+                        } catch (Throwable t) {
+                            Debugger.debugSave("Generated keys skipped for SQLite batch: " + t.getMessage());
                         }
-                        if (!txnEntries.isEmpty()) {
-                            saveInventoryTxns(txnEntries);
-                            connection.commit();
+
+                        Debugger.debugSave("Saved " + logEntries.size() + " log entries in " + (System.currentTimeMillis() - start) + "ms");
+                    } catch (Exception e) {
+                        if (!connection.getAutoCommit()) {
+                            try {
+                                connection.rollback();
+                            } catch (SQLException rollbackEx) {
+                                stellarProtect.getLogger().log(Level.WARNING, "Failed to rollback SQLite log batch: " + rollbackEx.getMessage());
+                            }
                         }
-                    } catch (Throwable t) {
-                        // ignore generated keys failure - main logs are already committed
+                        stellarProtect.getLogger().log(Level.SEVERE, "Failed to save log entries to SQLite: " + e.getMessage(), e);
+                    } finally {
+                        try {
+                            if (!connection.getAutoCommit()) {
+                                connection.setAutoCommit(true);
+                            }
+                        } catch (SQLException autoCommitEx) {
+                            stellarProtect.getLogger().log(Level.WARNING, "Failed to restore SQLite auto-commit: " + autoCommitEx.getMessage());
+                        }
                     }
 
-                    Debugger.debugSave("Saved " + logEntries.size() + " log entries in " + (System.currentTimeMillis() - start) + "ms");
                 } catch (Exception e) {
-                    connection.rollback();
-                    stellarProtect.getLogger().log(Level.SEVERE, "Failed to save log entries to SQLite: " + e.getMessage(), e);
-                } finally {
-                    try {
-                        connection.setAutoCommit(true);
-                    } catch (SQLException ignored) {}
+                    stellarProtect.getLogger().log(Level.SEVERE, "Database connection error saving log entries: " + e.getMessage(), e);
                 }
-
-            } catch (Exception e) {
-                stellarProtect.getLogger().log(Level.SEVERE, "Database connection error saving log entries: " + e.getMessage(), e);
             }
         });
     }
@@ -270,29 +287,43 @@ public class LoggerRepositorySQL implements LoggerRepository {
         Debugger.debugSave("Updating log entries...");
 
         stellarProtect.getExecutor().execute(() -> {
-            try {
-                connection.setAutoCommit(false);
+            synchronized (connection) {
+                try {
+                    connection.setAutoCommit(false);
 
-                try (PreparedStatement playerStmt = connection.prepareStatement(
-                        "UPDATE " + stellarProtect.getConfigManager().getTablesLogEntries() + " SET restored = ? WHERE id = ?"
-                )) {
-                    for (LogEntry playerLog : logEntries) {
-                        playerStmt.setByte(1, playerLog.getRestored());
-                        playerStmt.setLong(2, playerLog.getId());
-                        playerStmt.addBatch();
+                    try (PreparedStatement playerStmt = connection.prepareStatement(
+                            "UPDATE " + stellarProtect.getConfigManager().getTablesLogEntries() + " SET restored = ? WHERE id = ?"
+                    )) {
+                        for (LogEntry playerLog : logEntries) {
+                            playerStmt.setByte(1, playerLog.getRestored());
+                            playerStmt.setLong(2, playerLog.getId());
+                            playerStmt.addBatch();
+                        }
+
+                        playerStmt.executeBatch();
+                        connection.commit();
+                    } catch (Exception e) {
+                        if (!connection.getAutoCommit()) {
+                            try {
+                                connection.rollback();
+                            } catch (SQLException rollbackEx) {
+                                Debugger.debugSave("Failed to rollback update in SQLite: " + rollbackEx.getMessage());
+                            }
+                        }
+                        Debugger.debugSave("Failed to update log entries: " + e.getMessage());
+                    } finally {
+                        try {
+                            if (!connection.getAutoCommit()) {
+                                connection.setAutoCommit(true);
+                            }
+                        } catch (SQLException autoCommitEx) {
+                            Debugger.debugSave("Failed to restore autoCommit after update: " + autoCommitEx.getMessage());
+                        }
                     }
 
-                    playerStmt.executeBatch();
-                    connection.commit();
                 } catch (Exception e) {
-                    connection.rollback();
-                    Debugger.debugSave("Failed to save log entries. Trying again...");
-                } finally {
-                    connection.setAutoCommit(true);
+                    Debugger.debugSave("Failed to update log entries: " + e.getMessage());
                 }
-
-            } catch (Exception e) {
-                Debugger.debugSave("Failed to update log entries. Trying again...");
             }
 
             Debugger.debugSave("Updated " + logEntries.size() + " log entries in " + (System.currentTimeMillis() - start) + "ms");
@@ -302,112 +333,59 @@ public class LoggerRepositorySQL implements LoggerRepository {
     @Override
     public CompletableFuture<CallbackLookup<List<ItemLogEntry>, Long>> getChestTransactions(@NonNull Location location, int skip, int limit) {
         return CompletableFuture.supplyAsync(() -> {
-            List<ItemLogEntry> cachedLogs = LoggerCache.getChestTransactions(location, 0, Integer.MAX_VALUE)
-                    .stream()
-                    .sorted(Comparator.comparingLong(ItemLogEntry::getCreatedAt).reversed())
+            List<PlayerTransactionEntry> cachedTxns = LoggerCache.getChestTransactionEntries(location);
+            long dbTotalTxns = countLogsFromDB(location, ActionType.INVENTORY_TRANSACTION);
+
+            int fetchLimit = Math.min(Math.max(500, skip + limit + cachedTxns.size()), 5000);
+            CallbackLookup<Set<LogEntry>, Long> dbLookup = queryLogsFromDB(location, 0, fetchLimit, ActionType.INVENTORY_TRANSACTION);
+
+            List<PlayerTransactionEntry> dbTxns = dbLookup.getLogs().stream()
+                    .filter(PlayerTransactionEntry.class::isInstance)
+                    .map(PlayerTransactionEntry.class::cast)
                     .collect(Collectors.toList());
 
-            List<ItemLogEntry> paginatedCachedLogs = cachedLogs.stream()
-                    .skip(skip)
-                    .limit(limit)
-                    .collect(Collectors.toList());
-
-            List<ItemLogEntry> result = new LinkedList<>(paginatedCachedLogs);
-            int remaining = limit - paginatedCachedLogs.size();
-
-            if (remaining > 0) {
-                int effectiveSkipForDB = Math.max(0, skip - cachedLogs.size());
-                int processedItemFromDB = 0;
-
-                Set<Long> cachedTimestamps = cachedLogs.stream()
-                        .map(ItemLogEntry::getCreatedAt)
-                        .collect(Collectors.toSet());
-
-                int addedFromDB = 0;
-                int blockStart = 0;
-                int blockSize = Math.max(10, remaining);
-                long totalDBLogs = 0;
-                boolean hasMoreBlocks = true;
-
-                while (addedFromDB < remaining && hasMoreBlocks) {
-                    CallbackLookup<Set<LogEntry>, Long> dbLookup = queryLogsFromDB(location, blockStart, blockSize, ActionType.INVENTORY_TRANSACTION);
-
-                    List<LogEntry> dbLogs = dbLookup.getLogs().stream()
-                            .filter(PlayerTransactionEntry.class::isInstance)
-                            .sorted(Comparator.comparingLong(LogEntry::getCreatedAt).reversed())
-                            .collect(Collectors.toList());
-
-                    if (dbLogs.isEmpty()) {
-                        break;
-                    }
-
-                    int itemsAddedInThisBlock = 0;
-
-                    for (LogEntry log : dbLogs) {
-                        PlayerTransactionEntry transaction = (PlayerTransactionEntry) log;
-                        if (addedFromDB >= remaining) {
-                            totalDBLogs += transaction.getAdded().size() + transaction.getRemoved().size();
-                            break;
-                        }
-
-                        totalDBLogs += transaction.getAdded().size() + transaction.getRemoved().size();
-
-                        for (Map.Entry<Long, Integer> addedEntry : transaction.getAdded().entrySet()) {
-                            processedItemFromDB++;
-                            if (processedItemFromDB <= effectiveSkipForDB) {
-                                continue;
-                            }
-
-                            if (addedFromDB >= remaining) break;
-
-                            if (addedEntry.getKey() == null || addedEntry.getKey() <= 0) continue;
-                            ItemTemplate itemTemplate = stellarProtect.getItemsManager().getItemTemplate(addedEntry.getKey());
-                            if (itemTemplate == null) continue;
-                            ItemStack item = itemTemplate.getBukkitItem();
-                            if (item == null || item.getType() == org.bukkit.Material.AIR) continue;
-
-                            if (cachedTimestamps.contains(log.getCreatedAt())) continue;
-
-                            result.add(new ItemLogEntry(item, log.getPlayerId(), addedEntry.getValue(), true, log.getCreatedAt()));
-                            addedFromDB++;
-                            itemsAddedInThisBlock++;
-                        }
-
-                        for (Map.Entry<Long, Integer> removedEntry : transaction.getRemoved().entrySet()) {
-                            processedItemFromDB++;
-                            if (processedItemFromDB <= effectiveSkipForDB) {
-                                continue;
-                            }
-
-                            if (addedFromDB >= remaining) break;
-
-                            if (removedEntry.getKey() == null || removedEntry.getKey() <= 0) continue;
-                            ItemTemplate itemTemplate = stellarProtect.getItemsManager().getItemTemplate(removedEntry.getKey());
-                            if (itemTemplate == null) continue;
-                            ItemStack item = itemTemplate.getBukkitItem();
-                            if (item == null || item.getType() == org.bukkit.Material.AIR) continue;
-
-                            if (cachedTimestamps.contains(log.getCreatedAt())) continue;
-
-                            result.add(new ItemLogEntry(item, log.getPlayerId(), removedEntry.getValue(), false, log.getCreatedAt()));
-                            addedFromDB++;
-                            itemsAddedInThisBlock++;
-                        }
-                    }
-
-                    if (dbLogs.size() < blockSize) {
-                        hasMoreBlocks = false;
-                    } else {
-                        blockStart += blockSize;
-                    }
-                }
-
-                long estimatedTotalCount = Math.max(cachedLogs.size() + totalDBLogs, (long) result.size());
-
-                return new CallbackLookup<>(result, estimatedTotalCount);
+            Map<String, PlayerTransactionEntry> mergedByKey = new LinkedHashMap<>();
+            for (PlayerTransactionEntry entry : cachedTxns) {
+                mergedByKey.putIfAbsent(logIdentityKey(entry), entry);
+            }
+            for (PlayerTransactionEntry entry : dbTxns) {
+                mergedByKey.putIfAbsent(logIdentityKey(entry), entry);
             }
 
-            return new CallbackLookup<>(result, (long) cachedLogs.size());
+            List<PlayerTransactionEntry> mergedTxns = new ArrayList<>(mergedByKey.values());
+            mergedTxns.sort(Comparator.comparingLong(LogEntry::getCreatedAt).reversed());
+
+            List<ItemLogEntry> allItems = new ArrayList<>();
+            for (PlayerTransactionEntry transaction : mergedTxns) {
+                for (Map.Entry<Long, Integer> addedEntry : transaction.getAdded().entrySet()) {
+                    if (addedEntry.getKey() == null || addedEntry.getKey() <= 0) continue;
+                    ItemTemplate itemTemplate = stellarProtect.getItemsManager().getItemTemplate(addedEntry.getKey());
+                    if (itemTemplate == null) continue;
+                    ItemStack item = itemTemplate.getBukkitItem();
+                    if (item == null || item.getType() == org.bukkit.Material.AIR) continue;
+                    allItems.add(new ItemLogEntry(item, transaction.getPlayerId(), addedEntry.getValue(), true, transaction.getCreatedAt()));
+                }
+                for (Map.Entry<Long, Integer> removedEntry : transaction.getRemoved().entrySet()) {
+                    if (removedEntry.getKey() == null || removedEntry.getKey() <= 0) continue;
+                    ItemTemplate itemTemplate = stellarProtect.getItemsManager().getItemTemplate(removedEntry.getKey());
+                    if (itemTemplate == null) continue;
+                    ItemStack item = itemTemplate.getBukkitItem();
+                    if (item == null || item.getType() == org.bukkit.Material.AIR) continue;
+                    allItems.add(new ItemLogEntry(item, transaction.getPlayerId(), removedEntry.getValue(), false, transaction.getCreatedAt()));
+                }
+            }
+
+            long extraUnfetchedTxns = Math.max(0L, dbTotalTxns - dbTxns.size());
+            long totalItems = allItems.size() + extraUnfetchedTxns;
+
+            if (skip >= allItems.size()) {
+                return new CallbackLookup<>(Collections.emptyList(), totalItems);
+            }
+            int end = Math.min(skip + limit, allItems.size());
+            List<ItemLogEntry> result = new ArrayList<>(allItems.subList(skip, end));
+
+            Debugger.debugLog("getChestTransactions: cachedTxns=" + cachedTxns.size() + ", dbTxns=" + dbTxns.size() + ", totalItems=" + totalItems + ", result=" + result.size());
+            return new CallbackLookup<>(result, totalItems);
         }, stellarProtect.getLookupExecutor());
     }
 
@@ -472,78 +450,144 @@ public class LoggerRepositorySQL implements LoggerRepository {
         }, stellarProtect.getLookupExecutor());
     }
 
+    private static String logIdentityKey(LogEntry log) {
+        return log.getPlayerId() + ":" + log.getWorldId() + ":" + log.getX() + ":" + log.getY() + ":" + log.getZ() + ":" + log.getActionType() + ":" + log.getCreatedAt();
+    }
+
     @Override
     public CompletableFuture<CallbackLookup<Set<LogEntry>, Long>> getLogs(@NonNull Location location, int skip, int limit) {
         return CompletableFuture.supplyAsync(() -> {
-            List<LogEntry> cachedLogs = LoggerCache.getLogs(LocationCache.of(location), skip, limit)
-                    .stream()
-                    .filter(log -> System.currentTimeMillis() - log.getCreatedAt() <= TimeUnit.MINUTES.toMillis(15))
-                    .sorted(Comparator.comparingLong(LogEntry::getCreatedAt).reversed())
-                    .collect(Collectors.toList());
+            List<LogEntry> allCachedLogs = LoggerCache.getLogs(LocationCache.of(location), 0, Integer.MAX_VALUE);
+            long dbTotalCount = countLogsFromDB(location, null);
 
-            Set<LogEntry> result = new LinkedHashSet<>(cachedLogs);
-
-            long totalCount = countLogsFromDB(location, null);
-
-            int remaining = limit - cachedLogs.size();
-
-            if (remaining > 0) {
-                int dbSkip = skip + cachedLogs.size();
-
-                CallbackLookup<Set<LogEntry>, Long> dbLookup = queryLogsFromDB(location, dbSkip, remaining, null);
-
-                List<LogEntry> dbLogs = dbLookup.getLogs().stream()
-                        .filter(log -> cachedLogs.stream().noneMatch(c -> c.equals(log)))
-                        .sorted(Comparator.comparingLong(LogEntry::getCreatedAt).reversed())
-                        .limit(remaining)
-                        .collect(Collectors.toList());
-
-                result.addAll(dbLogs);
+            if (allCachedLogs.isEmpty()) {
+                if (dbTotalCount == 0) {
+                    Debugger.debugLog("getLogs: cached=0, dbTotal=0, result=0");
+                    return new CallbackLookup<>(Collections.emptySet(), 0L);
+                }
+                CallbackLookup<Set<LogEntry>, Long> dbLookup = queryLogsFromDB(location, skip, limit, null);
+                Set<LogEntry> result = new LinkedHashSet<>(dbLookup.getLogs());
+                long total = Math.max(dbTotalCount, (long) (skip + result.size()));
+                Debugger.debugLog("getLogs: cached=0, dbTotal=" + dbTotalCount + ", total=" + total + ", result=" + result.size());
+                return new CallbackLookup<>(result, total);
             }
 
-            Debugger.debugLog("getLogs: cached=" + cachedLogs.size() + ", total=" + totalCount + ", result=" + result.size());
+            int desiredWindow = skip + limit + allCachedLogs.size();
+            if (desiredWindow > 5000) {
+                int dbSkip = Math.max(0, skip - allCachedLogs.size());
+                CallbackLookup<Set<LogEntry>, Long> dbLookup = queryLogsFromDB(location, dbSkip, limit, null);
+                Set<LogEntry> result = new LinkedHashSet<>(dbLookup.getLogs());
+                long total = Math.max(dbTotalCount, (long) (skip + result.size()));
+                Debugger.debugLog("getLogs (deep): cached=" + allCachedLogs.size() + ", dbTotal=" + dbTotalCount + ", total=" + total + ", result=" + result.size());
+                return new CallbackLookup<>(result, total);
+            }
+
+            CallbackLookup<Set<LogEntry>, Long> dbLookup = queryLogsFromDB(location, 0, desiredWindow, null);
+            Set<LogEntry> dbLogs = dbLookup.getLogs();
+
+            Map<String, LogEntry> mergedByKey = new LinkedHashMap<>();
+            for (LogEntry cached : allCachedLogs) {
+                mergedByKey.putIfAbsent(logIdentityKey(cached), cached);
+            }
+
+            Set<String> dbKeys = new HashSet<>(dbLogs.size() * 2 + 1);
+            long oldestDbTime = Long.MAX_VALUE;
+            for (LogEntry dbLog : dbLogs) {
+                String key = logIdentityKey(dbLog);
+                dbKeys.add(key);
+                mergedByKey.putIfAbsent(key, dbLog);
+                if (dbLog.getCreatedAt() < oldestDbTime) {
+                    oldestDbTime = dbLog.getCreatedAt();
+                }
+            }
+
+            boolean fetchedAllDb = dbLogs.size() < desiredWindow;
+            long unflushedCount = 0;
+            Set<String> countedCached = new HashSet<>();
+            for (LogEntry cached : allCachedLogs) {
+                String key = logIdentityKey(cached);
+                if (countedCached.add(key) && !dbKeys.contains(key) && (fetchedAllDb || cached.getCreatedAt() >= oldestDbTime)) {
+                    unflushedCount++;
+                }
+            }
+
+            List<LogEntry> mergedList = new ArrayList<>(mergedByKey.values());
+            mergedList.sort(Comparator.comparingLong(LogEntry::getCreatedAt).reversed());
+
+            long totalCount = Math.max((long) mergedList.size(), dbTotalCount + unflushedCount);
+
+            Set<LogEntry> result = new LinkedHashSet<>();
+            if (skip < mergedList.size()) {
+                int end = Math.min(skip + limit, mergedList.size());
+                result.addAll(mergedList.subList(skip, end));
+            }
+
+            Debugger.debugLog("getLogs: cached=" + allCachedLogs.size() + ", dbTotal=" + dbTotalCount + ", unflushed=" + unflushedCount + ", total=" + totalCount + ", result=" + result.size());
 
             return new CallbackLookup<>(result, totalCount);
         }, stellarProtect.getLookupExecutor());
     }
 
     private long countLogsFromDB(Location location, @Nullable ActionType actionType) {
-        String actionTypeFilter = actionType != null ? " AND ple.action_type = ?;" : ";";
-
-        String countQuery = "SELECT COUNT(*) FROM " + stellarProtect.getConfigManager().getTablesLogEntries() + " ple " +
-                "WHERE ple.created_at BETWEEN ? AND ? " +
-                "AND ple.x BETWEEN ? AND ? " +
-                "AND ple.y BETWEEN ? AND ? " +
-                "AND ple.z BETWEEN ? AND ?" + actionTypeFilter;
-
-        long startTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30);
-        long endTime = System.currentTimeMillis();
-
+        int worldId = WorldUtils.getShortId(location.getWorld() != null ? location.getWorld().getName() : "world");
         int blockX = location.getBlockX();
         int blockY = location.getBlockY();
         int blockZ = location.getBlockZ();
 
-        try (PreparedStatement countStmt = connection.prepareStatement(countQuery)) {
-            countStmt.setLong(1, startTime);
-            countStmt.setLong(2, endTime);
-            countStmt.setDouble(3, blockX - 0.5);
-            countStmt.setDouble(4, blockX + 0.5);
-            countStmt.setDouble(5, blockY - 0.5);
-            countStmt.setDouble(6, blockY + 0.5);
-            countStmt.setDouble(7, blockZ - 0.5);
-            countStmt.setDouble(8, blockZ + 0.5);
+        boolean isChestTxn = actionType == ActionType.INVENTORY_TRANSACTION;
+        String countQuery;
+        if (isChestTxn) {
+            countQuery = "SELECT COUNT(*) FROM " + stellarProtect.getConfigManager().getTablesLogEntries() + " ple " +
+                    "WHERE ple.world_id = ? " +
+                    "AND ple.action_type = ? " +
+                    "AND ple.y >= ? AND ple.y < ? " +
+                    "AND ((ple.x >= ? AND ple.x < ? AND ple.z >= ? AND ple.z < ?) " +
+                    "OR (ple.x >= ? AND ple.x < ? AND ple.z >= ? AND ple.z < ?))";
+        } else {
+            String actionTypeFilter = actionType != null ? " AND ple.action_type = ?" : "";
+            countQuery = "SELECT COUNT(*) FROM " + stellarProtect.getConfigManager().getTablesLogEntries() + " ple " +
+                    "WHERE ple.world_id = ? " +
+                    "AND ple.x >= ? AND ple.x < ? " +
+                    "AND ple.y >= ? AND ple.y < ? " +
+                    "AND ple.z >= ? AND ple.z < ?" + actionTypeFilter;
+        }
 
-            if (actionType != null) {
-                countStmt.setInt(9, actionType.getId());
-            }
-
-            try (ResultSet resultSet = countStmt.executeQuery()) {
-                if (resultSet.next()) {
-                    return resultSet.getLong(1);
+        synchronized (connection) {
+            try (PreparedStatement countStmt = connection.prepareStatement(countQuery)) {
+                if (isChestTxn) {
+                    countStmt.setInt(1, worldId);
+                    countStmt.setInt(2, actionType.getId());
+                    countStmt.setDouble(3, blockY);
+                    countStmt.setDouble(4, blockY + 1.0);
+                    countStmt.setDouble(5, blockX - 1.0);
+                    countStmt.setDouble(6, blockX + 2.0);
+                    countStmt.setDouble(7, blockZ);
+                    countStmt.setDouble(8, blockZ + 1.0);
+                    countStmt.setDouble(9, blockX);
+                    countStmt.setDouble(10, blockX + 1.0);
+                    countStmt.setDouble(11, blockZ - 1.0);
+                    countStmt.setDouble(12, blockZ + 2.0);
+                } else {
+                    countStmt.setInt(1, worldId);
+                    countStmt.setDouble(2, blockX);
+                    countStmt.setDouble(3, blockX + 1.0);
+                    countStmt.setDouble(4, blockY);
+                    countStmt.setDouble(5, blockY + 1.0);
+                    countStmt.setDouble(6, blockZ);
+                    countStmt.setDouble(7, blockZ + 1.0);
+                    if (actionType != null) {
+                        countStmt.setInt(8, actionType.getId());
+                    }
                 }
+
+                try (ResultSet resultSet = countStmt.executeQuery()) {
+                    if (resultSet.next()) {
+                        return resultSet.getLong(1);
+                    }
+                }
+            } catch (SQLException e) {
+                stellarProtect.getLogger().log(Level.SEVERE, "Error in countLogsFromDB", e);
             }
-        } catch (SQLException e) {
-            stellarProtect.getLogger().log(Level.SEVERE, "Error in countLogsFromDB", e);
         }
 
         return 0;
@@ -552,56 +596,84 @@ public class LoggerRepositorySQL implements LoggerRepository {
     private CallbackLookup<Set<LogEntry>, Long> queryLogsFromDB(Location location, int skip, int limit, @Nullable ActionType actionType) {
         Set<LogEntry> logs = new LinkedHashSet<>();
 
-        String actionTypeFilter = actionType != null ? "AND ple.action_type = ? " : "";
-
-        String dataQuery =
-                "SELECT ple.*, p.name, p.uuid " +
-                        "FROM " + stellarProtect.getConfigManager().getTablesLogEntries() + " ple " +
-                        "LEFT JOIN " + stellarProtect.getConfigManager().getTablesPlayers() + " p ON ple.player_id = p.id " +
-                        "WHERE ple.created_at BETWEEN ? AND ? " +
-                        "AND ple.x BETWEEN ? AND ? " +
-                        "AND ple.y BETWEEN ? AND ? " +
-                        "AND ple.z BETWEEN ? AND ? " + actionTypeFilter +
-                        "ORDER BY ple.created_at DESC " +
-                        "LIMIT ? OFFSET ?";
-
-        long startTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30);
-        long endTime = System.currentTimeMillis();
-
+        int worldId = WorldUtils.getShortId(location.getWorld() != null ? location.getWorld().getName() : "world");
         int blockX = location.getBlockX();
         int blockY = location.getBlockY();
         int blockZ = location.getBlockZ();
 
-        try (PreparedStatement dataStmt = connection.prepareStatement(dataQuery)) {
-            dataStmt.setLong(1, startTime);
-            dataStmt.setLong(2, endTime);
-            dataStmt.setDouble(3, blockX - 1.5);
-            dataStmt.setDouble(4, blockX + 2.5);
-            dataStmt.setDouble(5, blockY - 0.5);
-            dataStmt.setDouble(6, blockY + 1.5);
-            dataStmt.setDouble(7, blockZ - 1.5);
-            dataStmt.setDouble(8, blockZ + 2.5);
+        boolean isChestTxn = actionType == ActionType.INVENTORY_TRANSACTION;
+        String dataQuery;
+        if (isChestTxn) {
+            dataQuery = "SELECT ple.*, p.name, p.uuid " +
+                    "FROM " + stellarProtect.getConfigManager().getTablesLogEntries() + " ple " +
+                    "LEFT JOIN " + stellarProtect.getConfigManager().getTablesPlayers() + " p ON ple.player_id = p.id " +
+                    "WHERE ple.world_id = ? " +
+                    "AND ple.action_type = ? " +
+                    "AND ple.y >= ? AND ple.y < ? " +
+                    "AND ((ple.x >= ? AND ple.x < ? AND ple.z >= ? AND ple.z < ?) " +
+                    "OR (ple.x >= ? AND ple.x < ? AND ple.z >= ? AND ple.z < ?)) " +
+                    "ORDER BY ple.created_at DESC " +
+                    "LIMIT ? OFFSET ?";
+        } else {
+            String actionTypeFilter = actionType != null ? "AND ple.action_type = ? " : "";
+            dataQuery = "SELECT ple.*, p.name, p.uuid " +
+                    "FROM " + stellarProtect.getConfigManager().getTablesLogEntries() + " ple " +
+                    "LEFT JOIN " + stellarProtect.getConfigManager().getTablesPlayers() + " p ON ple.player_id = p.id " +
+                    "WHERE ple.world_id = ? " +
+                    "AND ple.x >= ? AND ple.x < ? " +
+                    "AND ple.y >= ? AND ple.y < ? " +
+                    "AND ple.z >= ? AND ple.z < ? " + actionTypeFilter +
+                    "ORDER BY ple.created_at DESC " +
+                    "LIMIT ? OFFSET ?";
+        }
 
-            if (actionType != null) {
-                dataStmt.setInt(9, actionType.getId());
-                dataStmt.setInt(10, limit);
-                dataStmt.setInt(11, skip);
-            } else {
-                dataStmt.setInt(9, limit);
-                dataStmt.setInt(10, skip);
-            }
-
-            try (ResultSet rs = dataStmt.executeQuery()) {
-                while (rs.next()) {
-                    long playerId = rs.getLong("player_id");
-                    String playerName = rs.getString("name");
-                    PlayerCache.cacheName(playerId, playerName);
-
-                    logs.add(LogEntryFactory.fromDatabase(rs));
+        synchronized (connection) {
+            try (PreparedStatement dataStmt = connection.prepareStatement(dataQuery)) {
+                if (isChestTxn) {
+                    dataStmt.setInt(1, worldId);
+                    dataStmt.setInt(2, actionType.getId());
+                    dataStmt.setDouble(3, blockY);
+                    dataStmt.setDouble(4, blockY + 1.0);
+                    dataStmt.setDouble(5, blockX - 1.0);
+                    dataStmt.setDouble(6, blockX + 2.0);
+                    dataStmt.setDouble(7, blockZ);
+                    dataStmt.setDouble(8, blockZ + 1.0);
+                    dataStmt.setDouble(9, blockX);
+                    dataStmt.setDouble(10, blockX + 1.0);
+                    dataStmt.setDouble(11, blockZ - 1.0);
+                    dataStmt.setDouble(12, blockZ + 2.0);
+                    dataStmt.setInt(13, limit);
+                    dataStmt.setInt(14, skip);
+                } else {
+                    dataStmt.setInt(1, worldId);
+                    dataStmt.setDouble(2, blockX);
+                    dataStmt.setDouble(3, blockX + 1.0);
+                    dataStmt.setDouble(4, blockY);
+                    dataStmt.setDouble(5, blockY + 1.0);
+                    dataStmt.setDouble(6, blockZ);
+                    dataStmt.setDouble(7, blockZ + 1.0);
+                    if (actionType != null) {
+                        dataStmt.setInt(8, actionType.getId());
+                        dataStmt.setInt(9, limit);
+                        dataStmt.setInt(10, skip);
+                    } else {
+                        dataStmt.setInt(8, limit);
+                        dataStmt.setInt(9, skip);
+                    }
                 }
+
+                try (ResultSet rs = dataStmt.executeQuery()) {
+                    while (rs.next()) {
+                        long playerId = rs.getLong("player_id");
+                        String playerName = rs.getString("name");
+                        PlayerCache.cacheName(playerId, playerName);
+
+                        logs.add(LogEntryFactory.fromDatabase(rs));
+                    }
+                }
+            } catch (SQLException e) {
+                stellarProtect.getLogger().log(Level.SEVERE, "Error in queryLogsFromDB", e);
             }
-        } catch (SQLException e) {
-            stellarProtect.getLogger().log(Level.SEVERE, "Error in queryLogsFromDB", e);
         }
 
         Debugger.debugLog("Loaded " + logs.size() + " logs from database.");
@@ -671,16 +743,18 @@ public class LoggerRepositorySQL implements LoggerRepository {
     }
 
     private long executeCountQuery(String countQuery, List<Object> parameters) {
-        try (PreparedStatement countStmt = connection.prepareStatement(countQuery)) {
-            setParameters(countStmt, parameters);
+        synchronized (connection) {
+            try (PreparedStatement countStmt = connection.prepareStatement(countQuery)) {
+                setParameters(countStmt, parameters);
 
-            try (ResultSet resultSet = countStmt.executeQuery()) {
-                if (resultSet.next()) {
-                    return resultSet.getLong(1);
+                try (ResultSet resultSet = countStmt.executeQuery()) {
+                    if (resultSet.next()) {
+                        return resultSet.getLong(1);
+                    }
                 }
+            } catch (SQLException e) {
+                stellarProtect.getLogger().log(Level.SEVERE, "Error in count query", e);
             }
-        } catch (SQLException e) {
-            stellarProtect.getLogger().log(Level.SEVERE, "Error in count query", e);
         }
         return 0;
     }
@@ -688,24 +762,26 @@ public class LoggerRepositorySQL implements LoggerRepository {
     private Set<LogEntry> executeDataQuery(String dataQuery, List<Object> parameters, int limit, int skip) {
         Set<LogEntry> logs = new LinkedHashSet<>();
 
-        try (PreparedStatement dataStmt = connection.prepareStatement(dataQuery)) {
-            List<Object> allParams = new ArrayList<>(parameters);
-            allParams.add(limit);
-            allParams.add(skip);
+        synchronized (connection) {
+            try (PreparedStatement dataStmt = connection.prepareStatement(dataQuery)) {
+                List<Object> allParams = new ArrayList<>(parameters);
+                allParams.add(limit);
+                allParams.add(skip);
 
-            setParameters(dataStmt, allParams);
+                setParameters(dataStmt, allParams);
 
-            try (ResultSet rs = dataStmt.executeQuery()) {
-                while (rs.next()) {
-                    long playerId = rs.getLong("player_id");
-                    String playerName = rs.getString("name");
+                try (ResultSet rs = dataStmt.executeQuery()) {
+                    while (rs.next()) {
+                        long playerId = rs.getLong("player_id");
+                        String playerName = rs.getString("name");
 
-                    PlayerCache.cacheName(playerId, playerName);
-                    logs.add(LogEntryFactory.fromDatabase(rs));
+                        PlayerCache.cacheName(playerId, playerName);
+                        logs.add(LogEntryFactory.fromDatabase(rs));
+                    }
                 }
+            } catch (SQLException e) {
+                stellarProtect.getLogger().log(Level.SEVERE, "Error in data query", e);
             }
-        } catch (SQLException e) {
-            stellarProtect.getLogger().log(Level.SEVERE, "Error in data query", e);
         }
 
         return logs;

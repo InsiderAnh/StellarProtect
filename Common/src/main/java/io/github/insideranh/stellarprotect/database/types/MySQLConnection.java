@@ -207,6 +207,7 @@ public class MySQLConnection implements DatabaseConnection {
                 executeIndexSql(stmt, "CREATE INDEX idx_action_time ON " + logEntries + " (action_type, created_at)");
                 executeIndexSql(stmt, "CREATE INDEX idx_entity_time ON " + logEntries + " (entity_type, created_at)");
                 executeIndexSql(stmt, "CREATE INDEX idx_chunk ON " + logEntries + " (world_id, chunk_key, created_at)");
+                executeIndexSql(stmt, "CREATE INDEX idx_world_coords_time ON " + logEntries + " (world_id, x, y, z, created_at)");
                 executeIndexSql(stmt, "CREATE INDEX idx_location_time_lookup ON " + logEntries + " (created_at DESC, x, y, z, action_type)");
                 executeIndexSql(stmt, "CREATE INDEX idx_player_time ON " + logEntries + " (player_id, created_at)");
                 executeIndexSql(stmt, "CREATE INDEX idx_world_time ON " + logEntries + " (world_id, created_at)");

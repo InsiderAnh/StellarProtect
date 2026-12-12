@@ -67,10 +67,12 @@ public class LogEntryFactory {
     public enum ActionLogType {
         BLOCK_BREAK(0, PlayerBlockLogEntry.class),
         BLOCK_PLACE(1, PlayerBlockLogEntry.class),
+        BLOCK_USE(2, PlayerBlockLogEntry.class),
         BLOCK_INTERACT(10, PlayerBlockLogEntry.class),
         BLOCK_BURN(15, PlayerBlockLogEntry.class),
         BLOCK_EXPLODE(16, PlayerBlockLogEntry.class),
         TREE_GROW(40, PlayerBlockLogEntry.class),
+        BLOCK_BURN_EVENT(45, PlayerBlockLogEntry.class),
 
         FURNITURE_BREAK(81, PlayerFurnitureLogEntry.class),
         FURNITURE_PLACE(82, PlayerFurnitureLogEntry.class),

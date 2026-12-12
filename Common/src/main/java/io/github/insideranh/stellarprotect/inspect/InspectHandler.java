@@ -67,6 +67,10 @@ public class InspectHandler {
 
             logs.forEach(logEntry -> processLogEntry(player, logEntry));
             sendPaginationInfo(player, page, limit, maxPage);
+        }).exceptionally(ex -> {
+            plugin.getLogger().log(java.util.logging.Level.SEVERE, "Error in handleBlockInspection at " + blockLocation, ex);
+            sendNoLogsMessage(player, blockLocation);
+            return null;
         });
     }
 

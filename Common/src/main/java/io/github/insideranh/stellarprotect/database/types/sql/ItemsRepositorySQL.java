@@ -32,38 +32,58 @@ public class ItemsRepositorySQL implements ItemsRepository {
         stellarProtect.getExecutor().execute(() -> {
             String sql = "INSERT OR REPLACE INTO " + stellarProtect.getConfigManager().getTablesItemTemplates() + " (id, base64, s) VALUES (?, ?, ?)";
 
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            synchronized (connection) {
+                try {
+                    connection.setAutoCommit(false);
 
-                connection.setAutoCommit(false);
+                    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                        int batchSize = 0;
+                        int maxBatchSize = 1000;
 
-                int batchSize = 0;
-                int maxBatchSize = 1000;
+                        for (ItemTemplate template : itemTemplates) {
+                            if (template == null || template.getBase64() == null) continue;
+                            statement.setLong(1, template.getId());
+                            statement.setString(2, template.getBase64());
+                            statement.setByte(3, (byte) 0);
+                            statement.addBatch();
 
-                for (ItemTemplate template : itemTemplates) {
-                    if (template == null || template.getBase64() == null) continue;
-                    statement.setLong(1, template.getId());
-                    statement.setString(2, template.getBase64());
-                    statement.setByte(3, (byte) 0);
-                    statement.addBatch();
+                            batchSize++;
 
-                    batchSize++;
+                            if (batchSize >= maxBatchSize) {
+                                statement.executeBatch();
+                                connection.commit();
+                                statement.clearBatch();
+                                batchSize = 0;
+                            }
+                        }
 
-                    if (batchSize >= maxBatchSize) {
-                        statement.executeBatch();
+                        if (batchSize > 0) {
+                            statement.executeBatch();
+                        }
+
                         connection.commit();
-                        statement.clearBatch();
-                        batchSize = 0;
+                        Debugger.debugSave("Saved " + itemTemplates.size() + " item templates in SQLite");
+                    } catch (SQLException e) {
+                        if (!connection.getAutoCommit()) {
+                            try {
+                                connection.rollback();
+                            } catch (SQLException rollbackEx) {
+                                Debugger.debugSave("Error rolling back items in SQLite: " + rollbackEx.getMessage());
+                            }
+                        }
+                        Debugger.debugSave("Error on save items in SQLite: " + e.getMessage());
+                    } finally {
+                        try {
+                            if (!connection.getAutoCommit()) {
+                                connection.setAutoCommit(true);
+                            }
+                        } catch (SQLException autoCommitEx) {
+                            Debugger.debugSave("Error restoring autoCommit in ItemsRepositorySQL: " + autoCommitEx.getMessage());
+                        }
                     }
+                } catch (SQLException e) {
+                    Debugger.debugSave("Error on save items in SQLite: " + e.getMessage());
                 }
-
-                if (batchSize > 0) {
-                    statement.executeBatch();
-                }
-
-                connection.commit();
-                Debugger.debugSave("Saved " + itemTemplates.size() + " item templates in SQLite");
-            } catch (SQLException e) {
-                Debugger.debugSave("Error on save items in SQLite: " + e.getMessage());
             }
         });
     }
@@ -79,25 +99,27 @@ public class ItemsRepositorySQL implements ItemsRepository {
                     "FROM " + stellarProtect.getConfigManager().getTablesItemTemplates() + " " +
                     "ORDER BY access_count DESC, total_quantity_used DESC";
 
-            try (PreparedStatement statement = connection.prepareStatement(sql);
-                 ResultSet resultSet = statement.executeQuery()) {
+            synchronized (connection) {
+                try (PreparedStatement statement = connection.prepareStatement(sql);
+                     ResultSet resultSet = statement.executeQuery()) {
 
-                while (resultSet.next()) {
-                    long id = resultSet.getLong("id");
-                    String base64 = resultSet.getString("base64");
+                    while (resultSet.next()) {
+                        long id = resultSet.getLong("id");
+                        String base64 = resultSet.getString("base64");
 
-                    ItemStack bukkitItem = InventorySerializable.itemStackFromBase64(base64);
+                        ItemStack bukkitItem = InventorySerializable.itemStackFromBase64(base64);
 
-                    ItemTemplate template = new ItemTemplate(id, bukkitItem, base64);
+                        ItemTemplate template = new ItemTemplate(id, bukkitItem, base64);
 
-                    stellarProtect.getItemsManager().loadItemReference(template, base64);
+                        stellarProtect.getItemsManager().loadItemReference(template, base64);
+                    }
+                    long count = stellarProtect.getItemsManager().getItemReferenceCount();
+
+                    stellarProtect.getItemsManager().getCurrentId().set(count + 1L);
+                    Debugger.debugLog("Loaded " + count + " item references.");
+                } catch (SQLException e) {
+                    stellarProtect.getLogger().info("Error en loadMostUsedItems: " + e.getMessage());
                 }
-                long count = stellarProtect.getItemsManager().getItemReferenceCount();
-
-                stellarProtect.getItemsManager().getCurrentId().set(count + 1L);
-                Debugger.debugLog("Loaded " + count + " item references.");
-            } catch (SQLException e) {
-                stellarProtect.getLogger().info("Error en loadMostUsedItems: " + e.getMessage());
             }
         });
 
@@ -108,19 +130,21 @@ public class ItemsRepositorySQL implements ItemsRepository {
     public ItemTemplate getItemTemplate(long id) {
         if (id <= 0) return null;
         String sql = "SELECT id, base64 FROM " + stellarProtect.getConfigManager().getTablesItemTemplates() + " WHERE id = ? LIMIT 1";
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setLong(1, id);
-            try (ResultSet resultSet = statement.executeQuery()) {
-                if (resultSet.next()) {
-                    String base64 = resultSet.getString("base64");
-                    ItemStack bukkitItem = InventorySerializable.itemStackFromBase64(base64);
-                    ItemTemplate template = new ItemTemplate(id, bukkitItem, base64);
-                    stellarProtect.getItemsManager().loadItemReference(template, base64);
-                    return template;
+        synchronized (connection) {
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                statement.setLong(1, id);
+                try (ResultSet resultSet = statement.executeQuery()) {
+                    if (resultSet.next()) {
+                        String base64 = resultSet.getString("base64");
+                        ItemStack bukkitItem = InventorySerializable.itemStackFromBase64(base64);
+                        ItemTemplate template = new ItemTemplate(id, bukkitItem, base64);
+                        stellarProtect.getItemsManager().loadItemReference(template, base64);
+                        return template;
+                    }
                 }
+            } catch (SQLException e) {
+                Debugger.debugLog("Error loading item template " + id + " from SQLite: " + e.getMessage());
             }
-        } catch (SQLException e) {
-            Debugger.debugLog("Error loading item template " + id + " from SQLite: " + e.getMessage());
         }
         return null;
     }

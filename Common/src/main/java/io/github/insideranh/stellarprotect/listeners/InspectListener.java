@@ -60,7 +60,7 @@ public class InspectListener implements Listener {
         if (isChestInspection) {
             plugin.getInspectHandler().handleChestInspection(player, blockLocation, 1, 0, 10);
         } else {
-            if (event.hasItem() && event.getItem().getType().isBlock()) {
+            if (isRightClick && event.hasItem() && event.getItem().getType().isBlock()) {
                 Block blockFace = block.getRelative(event.getBlockFace());
                 playerProtect.setInspectSession(new InspectSession(blockFace.getLocation(), 0, 10, false));
                 plugin.getInspectHandler().handleBlockInspection(player, blockFace.getLocation(), 1, 0, 10);

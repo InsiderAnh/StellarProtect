@@ -211,6 +211,41 @@ public class LoggerCache {
         return unSavedLogsByCategory[categoryOrdinal].drainBatch(config.batchSize);
     }
 
+    public static List<PlayerTransactionEntry> getChestTransactionEntries(Location location) {
+        List<PlayerTransactionEntry> entries = new ArrayList<>();
+
+        int worldId = WorldUtils.getShortId(location.getWorld() != null ? location.getWorld().getName() : "world");
+        int bx = location.getBlockX();
+        int by = location.getBlockY();
+        int bz = location.getBlockZ();
+
+        LocationCache[] targetCaches = new LocationCache[]{
+                LocationCache.of(worldId, bx, by, bz),
+                LocationCache.of(worldId, bx + 1, by, bz),
+                LocationCache.of(worldId, bx - 1, by, bz),
+                LocationCache.of(worldId, bx, by, bz + 1),
+                LocationCache.of(worldId, bx, by, bz - 1)
+        };
+
+        ConcurrentHashMap<LocationCache, LogRingBuffer> catCache = cachedLogsByCategory[ActionCategory.INVENTORY_ACTIONS.ordinal()];
+        if (catCache != null) {
+            for (LocationCache locCache : targetCaches) {
+                LogRingBuffer logs = catCache.get(locCache);
+                if (logs == null || logs.isEmpty())
+                    continue;
+
+                logs.forEachReverse(log -> {
+                    if (log instanceof PlayerTransactionEntry) {
+                        entries.add((PlayerTransactionEntry) log);
+                    }
+                });
+            }
+        }
+
+        entries.sort((a, b) -> Long.compare(b.getCreatedAt(), a.getCreatedAt()));
+        return entries;
+    }
+
     public static List<ItemLogEntry> getChestTransactions(Location location, int skip, int limit) {
         int initialCap = (limit > 0 && limit <= 5000) ? Math.min(limit * 2, 10000) : 64;
         ArrayList<ItemLogEntry> allItems = new ArrayList<>(initialCap);

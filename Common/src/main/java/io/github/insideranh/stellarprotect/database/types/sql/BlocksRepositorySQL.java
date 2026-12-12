@@ -24,36 +24,56 @@ public class BlocksRepositorySQL implements BlocksRepository {
         stellarProtect.getExecutor().execute(() -> {
             String sql = "INSERT OR REPLACE INTO " + stellarProtect.getConfigManager().getTablesBlockTemplates() + " (id, block_data) VALUES (?, ?)";
 
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            synchronized (connection) {
+                try {
+                    connection.setAutoCommit(false);
 
-                connection.setAutoCommit(false);
+                    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                        int batchSize = 0;
+                        int maxBatchSize = 1000;
 
-                int batchSize = 0;
-                int maxBatchSize = 1000;
+                        for (BlockTemplate template : blockTemplates) {
+                            statement.setLong(1, template.getId());
+                            statement.setString(2, template.getDataBlock().getBlockDataString());
+                            statement.addBatch();
 
-                for (BlockTemplate template : blockTemplates) {
-                    statement.setLong(1, template.getId());
-                    statement.setString(2, template.getDataBlock().getBlockDataString());
-                    statement.addBatch();
+                            batchSize++;
 
-                    batchSize++;
+                            if (batchSize >= maxBatchSize) {
+                                statement.executeBatch();
+                                connection.commit();
+                                statement.clearBatch();
+                                batchSize = 0;
+                            }
+                        }
 
-                    if (batchSize >= maxBatchSize) {
-                        statement.executeBatch();
+                        if (batchSize > 0) {
+                            statement.executeBatch();
+                        }
+
                         connection.commit();
-                        statement.clearBatch();
-                        batchSize = 0;
+                        Debugger.debugSave("Saved " + blockTemplates.size() + " block templates in SQLite");
+                    } catch (Exception e) {
+                        if (!connection.getAutoCommit()) {
+                            try {
+                                connection.rollback();
+                            } catch (Exception rollbackEx) {
+                                stellarProtect.getLogger().warning("Error rolling back block templates in SQLite: " + rollbackEx.getMessage());
+                            }
+                        }
+                        stellarProtect.getLogger().info("Error on save blocks in SQLite: " + e.getMessage());
+                    } finally {
+                        try {
+                            if (!connection.getAutoCommit()) {
+                                connection.setAutoCommit(true);
+                            }
+                        } catch (Exception autoCommitEx) {
+                            stellarProtect.getLogger().warning("Error restoring autoCommit in BlocksRepositorySQL: " + autoCommitEx.getMessage());
+                        }
                     }
+                } catch (Exception e) {
+                    stellarProtect.getLogger().info("Error on save blocks in SQLite: " + e.getMessage());
                 }
-
-                if (batchSize > 0) {
-                    statement.executeBatch();
-                }
-
-                connection.commit();
-                Debugger.debugSave("Saved " + blockTemplates.size() + " block templates in SQLite");
-            } catch (Exception e) {
-                stellarProtect.getLogger().info("Error on save items in SQLite: " + e.getMessage());
             }
         });
     }
@@ -63,21 +83,23 @@ public class BlocksRepositorySQL implements BlocksRepository {
         stellarProtect.getExecutor().execute(() -> {
             String sql = "SELECT id, block_data FROM " + stellarProtect.getConfigManager().getTablesBlockTemplates();
 
-            try (PreparedStatement statement = connection.prepareStatement(sql);
-                 ResultSet resultSet = statement.executeQuery()) {
+            synchronized (connection) {
+                try (PreparedStatement statement = connection.prepareStatement(sql);
+                     ResultSet resultSet = statement.executeQuery()) {
 
-                while (resultSet.next()) {
-                    int id = resultSet.getInt("id");
-                    String blockData = resultSet.getString("block_data");
+                    while (resultSet.next()) {
+                        int id = resultSet.getInt("id");
+                        String blockData = resultSet.getString("block_data");
 
-                    stellarProtect.getBlocksManager().loadBlockData(id, blockData);
+                        stellarProtect.getBlocksManager().loadBlockData(id, blockData);
+                    }
+                    int count = stellarProtect.getBlocksManager().getBlockDataCount();
+
+                    stellarProtect.getBlocksManager().getCurrentId().set(count + 1);
+                    stellarProtect.getLogger().info("Loaded " + count + " block templates.");
+                } catch (Exception e) {
+                    stellarProtect.getLogger().info("Error en loadMostUsedBlocks: " + e.getMessage());
                 }
-                int count = stellarProtect.getBlocksManager().getBlockDataCount();
-
-                stellarProtect.getBlocksManager().getCurrentId().set(count + 1);
-                stellarProtect.getLogger().info("Loaded " + count + " block templates.");
-            } catch (Exception e) {
-                stellarProtect.getLogger().info("Error en loadMostUsedBlocks: " + e.getMessage());
             }
         });
     }

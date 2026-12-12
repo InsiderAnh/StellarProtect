@@ -132,6 +132,7 @@ public class SQLConnection implements DatabaseConnection {
 
             try (Statement stmt = connection.createStatement()) {
                 stmt.execute("PRAGMA journal_mode = WAL");
+                stmt.execute("PRAGMA busy_timeout = 10000");
                 stmt.execute("PRAGMA synchronous = NORMAL");
                 stmt.execute("PRAGMA cache_size = 10000");
                 stmt.execute("PRAGMA temp_store = MEMORY");
@@ -159,7 +160,8 @@ public class SQLConnection implements DatabaseConnection {
         String players = stellarProtect.getConfigManager().getTablesPlayers();
         String prefix = stellarProtect.getConfigManager().getTablesPrefix();
 
-        try (Statement stmt = connection.createStatement()) {
+        synchronized (connection) {
+            try (Statement stmt = connection.createStatement()) {
             try {
                 stmt.execute("DROP INDEX IF EXISTS idx_query_main;");
             } catch (SQLException ignored) {
@@ -207,6 +209,10 @@ public class SQLConnection implements DatabaseConnection {
 
             try {
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_location_time_lookup ON " + logEntries + " (created_at DESC, x, y, z, action_type)");
+            } catch (SQLException ignored) {
+            }
+            try {
+                stmt.execute("CREATE INDEX IF NOT EXISTS idx_world_coords_time ON " + logEntries + " (world_id, x, y, z, created_at DESC)");
             } catch (SQLException ignored) {
             }
             try {
@@ -261,20 +267,23 @@ public class SQLConnection implements DatabaseConnection {
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_txn_item ON " + prefix + "inv_txns (item_id)");
             } catch (SQLException ignored) {
             }
-        } catch (SQLException e) {
-            stellarProtect.getLogger().warning("Failed to create indexes: " + e.getMessage());
-        }
+            } catch (SQLException e) {
+                stellarProtect.getLogger().warning("Failed to create indexes: " + e.getMessage());
+            }
 
-        updateTables();
+            updateTables();
+        }
     }
 
     @Override
     public void vacuum() {
-        try (Statement stmt = connection.createStatement()) {
-            stmt.execute("VACUUM;");
-            stellarProtect.getLogger().info("SQLite database vacuumed successfully.");
-        } catch (SQLException e) {
-            stellarProtect.getLogger().warning("Failed to vacuum SQLite database: " + e.getMessage());
+        synchronized (connection) {
+            try (Statement stmt = connection.createStatement()) {
+                stmt.execute("VACUUM;");
+                stellarProtect.getLogger().info("SQLite database vacuumed successfully.");
+            } catch (SQLException e) {
+                stellarProtect.getLogger().warning("Failed to vacuum SQLite database: " + e.getMessage());
+            }
         }
     }
 
@@ -362,10 +371,13 @@ public class SQLConnection implements DatabaseConnection {
 
     @Override
     public void close() {
-        try {
-            connection.close();
-        } catch (SQLException e) {
-            stellarProtect.getLogger().warning("Error on close SQLite connection: " + e.getMessage());
+        if (connection == null) return;
+        synchronized (connection) {
+            try {
+                connection.close();
+            } catch (SQLException e) {
+                stellarProtect.getLogger().warning("Error on close SQLite connection: " + e.getMessage());
+            }
         }
     }
 
